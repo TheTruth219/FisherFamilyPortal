@@ -171,6 +171,11 @@ See /app/memory/test_credentials.md (admin thetruth219@gmail.com / FisherAdmin#2
 - VERIFIED via curl: status team_found:true General; create returns joinUrl + channel_posted:false + 403 "requires ChannelMessage.Send.Group" (expected — RSC not yet installed); meeting still created + cancelled. Graceful handling confirmed. Frontend compiles.
 - REMAINING (user action): install the generated RSC Teams app package to grant ChannelMessage.Send.Group for that team. Package built at /app/frontend/public/fisher-family-portal-teams-app.zip (downloadable at FRONTEND_URL/fisher-family-portal-teams-app.zip); manifest webApplicationInfo.id = GRAPH_CLIENT_ID (14824ed4-...), RSC ChannelMessage.Send.Group. After install, channel posting works with the existing app-only token. Note the 403 also lists ChannelMessage.Send.All as an alternative application permission.
 
+### Choose Invitees per meeting (2026-06) — DONE & VERIFIED
+- Per-upcoming-meeting invitee selection stored on the meeting: inviteScope ("all"|"roles"|"members"), inviteRoles[], inviteMemberIds[], includeListEmail. Backend routes_teams._attendee_emails(body) filters db.members accordingly (+ optional distribution-list email), minus organizer. Frontend TeamsScheduler has a "Who gets invited" select + role checkboxes + member checkbox list (fetched from GET /members) + "include distribution-list email" toggle. Applies to both create and update.
+- VERIFIED via curl: scope=roles["admin"] → attendeeCount 1; scope=members[victoria,james] → 2; includeListEmail=false honored. Frontend compiles. (UI not click-tested to avoid sending real invites; backend proven.)
+- Channel-post live check (2026-06): still 403 (RSC app not yet installed) — confirms graceful handling; pending user install of the Teams app package.
+
 ## Session ops notes (2026-06)
 - Synced workspace to GitHub main (repo TheTruth219/FisherFamilyPortal) via manual file copy (platform GitHub is push-only; no pull-into-job). Added reportlab==5.0.1.
 - STRIPE_API_KEY added to backend/.env (Emergent shared TEST key sk_test) so deploy snapshot captures it; production needs a redeploy (and a real LIVE key for real payouts). STRIPE_WEBHOOK_SECRET not set.

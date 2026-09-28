@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { CalendarClock, Video, FileText, HelpCircle, ListChecks, Send, Upload, Loader2, Trash2, Paperclip, Clock, Plus, AlignLeft, GripVertical, ChevronUp, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
@@ -162,6 +162,8 @@ function PastMeetingDocs({ i }) {
   );
 }
 
+const ROLE_OPTIONS = [["member", "Member"], ["business_member", "Business"], ["committee_member", "Committee"], ["admin", "Admin"]];
+
 const SECTION_TEMPLATES = [
   { type: "description", label: "Description", icon: AlignLeft, kind: "text" },
   { type: "recording", label: "Recording", icon: Video, kind: "link" },
@@ -284,6 +286,19 @@ function TeamsScheduler({ mi }) {
   const [sending, setSending] = useState(false);
   const [working, setWorking] = useState("");
   const [postChannel, setPostChannel] = useState(true);
+  const [members, setMembers] = useState([]);
+  useEffect(() => {
+    if (editMode) api.get("/members").then((r) => setMembers(r.data || [])).catch(() => {});
+  }, [editMode]);
+  const path = (k) => `meetings.upcoming.${mi}.${k}`;
+  const toggleRole = (val) => {
+    const cur = u.inviteRoles || [];
+    update(path("inviteRoles"), cur.includes(val) ? cur.filter((x) => x !== val) : [...cur, val]);
+  };
+  const toggleMember = (id) => {
+    const cur = u.inviteMemberIds || [];
+    update(path("inviteMemberIds"), cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
+  };
   const hasEvent = !!u.graphEventId;
 
   const meetingBody = () => ({
@@ -295,6 +310,10 @@ function TeamsScheduler({ mi }) {
     purpose: u.purpose || "",
     agenda: u.agenda || "",
     attachments: (u.attachments || []).map((a) => ({ title: a.title || "", link: a.link || "" })),
+    inviteScope: u.inviteScope || "all",
+    inviteRoles: u.inviteRoles || [],
+    inviteMemberIds: u.inviteMemberIds || [],
+    includeListEmail: u.includeListEmail !== false,
   });
 
   // Persist current in-memory content (incl. admin's unsaved date/time edits) plus the graph fields, then refresh.
@@ -394,6 +413,37 @@ function TeamsScheduler({ mi }) {
           <label className="block text-sm font-semibold text-slate-700 mb-1">End time</label>
           <input type="time" data-testid={`meeting-end-${mi}`} className="editable-input" value={u.endTime || ""} onChange={(e) => update(`meetings.upcoming.${mi}.endTime`, e.target.value)} />
         </div>
+      </div>
+
+      <div className="mt-4 border-t border-indigo-200 pt-3">
+        <div className="text-sm font-semibold text-slate-700 mb-2">Who gets invited</div>
+        <select data-testid={`invite-scope-${mi}`} className="editable-input" value={u.inviteScope || "all"} onChange={(e) => update(path("inviteScope"), e.target.value)}>
+          <option value="all">All active members</option>
+          <option value="roles">By role</option>
+          <option value="members">Specific people</option>
+        </select>
+        {u.inviteScope === "roles" && (
+          <div className="flex flex-wrap gap-3 mt-2">
+            {ROLE_OPTIONS.map(([val, label]) => (
+              <label key={val} data-testid={`invite-role-${val}-${mi}`} className="flex items-center gap-1 text-sm text-slate-700">
+                <input type="checkbox" className="w-4 h-4 accent-indigo-700" checked={(u.inviteRoles || []).includes(val)} onChange={() => toggleRole(val)} /> {label}
+              </label>
+            ))}
+          </div>
+        )}
+        {u.inviteScope === "members" && (
+          <div className="mt-2 max-h-44 overflow-auto border border-slate-200 rounded-lg p-2 space-y-1 bg-white">
+            {members.length === 0 ? <p className="text-sm text-slate-500">Loading members…</p> : members.map((m) => (
+              <label key={m.id} data-testid={`invite-member-${m.id}-${mi}`} className="flex items-center gap-2 text-sm text-slate-700">
+                <input type="checkbox" className="w-4 h-4 accent-indigo-700" checked={(u.inviteMemberIds || []).includes(m.id)} onChange={() => toggleMember(m.id)} />
+                {(m.first_name || "") + " " + (m.last_name || "")} <span className="text-slate-400">({m.email})</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <label data-testid={`invite-list-email-${mi}`} className="flex items-center gap-2 mt-2 text-sm text-slate-700">
+          <input type="checkbox" className="w-4 h-4 accent-indigo-700" checked={u.includeListEmail !== false} onChange={(e) => update(path("includeListEmail"), e.target.checked)} /> Include the family distribution-list email
+        </label>
       </div>
 
       {hasEvent ? (

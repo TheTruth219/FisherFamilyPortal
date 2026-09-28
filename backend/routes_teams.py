@@ -30,6 +30,10 @@ class TeamsMeetingIn(BaseModel):
     agenda: str = ""
     attachments: list[Attachment] = []
     postToChannel: bool = True
+    inviteScope: str = "all"
+    inviteRoles: list[str] = []
+    inviteMemberIds: list[str] = []
+    includeListEmail: bool = True
 
 
 def _validate_dt(m: TeamsMeetingIn):
@@ -37,17 +41,26 @@ def _validate_dt(m: TeamsMeetingIn):
         raise HTTPException(status_code=400, detail="Set a valid date, start time and end time before creating the Teams meeting.")
 
 
-async def _attendee_emails() -> list[str]:
+async def _attendee_emails(body: "TeamsMeetingIn") -> list[str]:
     doc = await db.settings.find_one({"_id": CONTENT_ID})
     notif = ((doc or {}).get("content", {}) or {}).get("notifications") or {}
     emails: set[str] = set()
-    le = (notif.get("listEmail") or "").strip().lower()
-    if "@" in le:
-        emails.add(le)
-    async for m in db.members.find({"is_active": True}, {"email": 1}):
-        e = (m.get("email") or "").strip().lower()
-        if "@" in e:
-            emails.add(e)
+    if body.includeListEmail:
+        le = (notif.get("listEmail") or "").strip().lower()
+        if "@" in le:
+            emails.add(le)
+    member_q = None
+    if body.inviteScope == "all":
+        member_q = {"is_active": True}
+    elif body.inviteScope == "roles" and body.inviteRoles:
+        member_q = {"is_active": True, "role": {"$in": body.inviteRoles}}
+    elif body.inviteScope == "members" and body.inviteMemberIds:
+        member_q = {"is_active": True, "id": {"$in": body.inviteMemberIds}}
+    if member_q is not None:
+        async for m in db.members.find(member_q, {"email": 1}):
+            e = (m.get("email") or "").strip().lower()
+            if "@" in e:
+                emails.add(e)
     emails.discard(graph.organizer().lower())
     return sorted(emails)
 
@@ -141,7 +154,7 @@ async def create_teams_meeting(body: TeamsMeetingIn, user: dict = Depends(requir
     if not graph.graph_configured():
         raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
     _validate_dt(body)
-    attendees = await _attendee_emails()
+    attendees = await _attendee_emails(body)
     try:
         e = await graph.graph_request("POST", graph.org_path("/events"), json=_event_payload(body, attendees))
     except graph.GraphError as ex:
@@ -165,7 +178,7 @@ async def update_teams_meeting(event_id: str, body: TeamsMeetingIn, user: dict =
     if not graph.graph_configured():
         raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
     _validate_dt(body)
-    attendees = await _attendee_emails()
+    attendees = await _attendee_emails(body)
     try:
         e = await graph.graph_request(
             "PATCH", graph.org_path(f"/events/{quote(event_id, safe='')}"),
