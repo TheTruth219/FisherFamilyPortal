@@ -279,9 +279,70 @@ function MeetingSections({ scope, mi }) {
 }
 
 function TeamsScheduler({ mi }) {
-  const { content, editMode, update } = useContent();
+  const { content, editMode, update, reload } = useContent();
   const u = content.meetings.upcoming[mi];
   const [sending, setSending] = useState(false);
+  const [working, setWorking] = useState("");
+  const hasEvent = !!u.graphEventId;
+
+  const meetingBody = () => ({
+    name: u.name || "Family Meeting",
+    meetingDate: u.meetingDate || "",
+    startTime: u.startTime || "",
+    endTime: u.endTime || "",
+    timezone: u.timezone || "America/Chicago",
+    purpose: u.purpose || "",
+    agenda: u.agenda || "",
+    attachments: (u.attachments || []).map((a) => ({ title: a.title || "", link: a.link || "" })),
+  });
+
+  // Persist current in-memory content (incl. admin's unsaved date/time edits) plus the graph fields, then refresh.
+  const persist = async (fields) => {
+    const next = {
+      ...content,
+      meetings: {
+        ...content.meetings,
+        upcoming: content.meetings.upcoming.map((mm, idx) => (idx === mi ? { ...mm, ...fields } : mm)),
+      },
+    };
+    await api.put("/content", { content: next });
+    await reload();
+  };
+
+  const createMeeting = async () => {
+    if (!u.meetingDate || !u.startTime || !u.endTime) { toast.error("Set the date, start time and end time first."); return; }
+    setWorking("create");
+    try {
+      const { data } = await api.post("/teams/meetings", meetingBody());
+      await persist({ graphEventId: data.graphEventId, teamsLink: data.joinUrl || u.teamsLink || "", graphWebLink: data.webLink || "" });
+      toast.success(`Teams meeting created — invited ${data.attendeeCount} attendee(s).`);
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not create Teams meeting");
+    } finally { setWorking(""); }
+  };
+
+  const updateMeeting = async () => {
+    if (!u.meetingDate || !u.startTime || !u.endTime) { toast.error("Set the date, start time and end time first."); return; }
+    setWorking("update");
+    try {
+      const { data } = await api.patch(`/teams/meetings/${encodeURIComponent(u.graphEventId)}`, meetingBody());
+      await persist({ teamsLink: data.joinUrl || u.teamsLink || "", graphWebLink: data.webLink || u.graphWebLink || "" });
+      toast.success(`Teams meeting updated — ${data.attendeeCount} attendee(s) notified.`);
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not update Teams meeting");
+    } finally { setWorking(""); }
+  };
+
+  const cancelMeeting = async () => {
+    setWorking("cancel");
+    try {
+      await api.post(`/teams/meetings/${encodeURIComponent(u.graphEventId)}/cancel`);
+      await persist({ graphEventId: "", teamsLink: "", graphWebLink: "" });
+      toast.success("Teams meeting cancelled — attendees notified.");
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not cancel Teams meeting");
+    } finally { setWorking(""); }
+  };
 
   const sendInvite = async () => {
     if (!u.teamsLink || !/^https?:\/\//i.test(u.teamsLink.trim())) { toast.error("Add a valid Microsoft Teams join link first."); return; }
@@ -301,13 +362,12 @@ function TeamsScheduler({ mi }) {
   };
 
   if (!editMode) return null;
+  const busy = !!working;
   return (
     <div className="mt-4 bg-indigo-50 border border-indigo-200 rounded-lg p-4" data-testid={`teams-scheduler-${mi}`}>
       <div className="text-sm font-semibold uppercase tracking-wide text-indigo-900 mb-3 flex items-center gap-2"><Video className="w-4 h-4" /> Microsoft Teams meeting</div>
-      <label className="block text-sm font-semibold text-slate-700 mb-1">Teams join link</label>
-      <input data-testid={`meeting-teams-link-${mi}`} className="editable-input" placeholder="https://teams.microsoft.com/l/meetup-join/…"
-        value={u.teamsLink || ""} onChange={(e) => update(`meetings.upcoming.${mi}.teamsLink`, e.target.value)} />
-      <div className="grid sm:grid-cols-2 gap-4 mt-3">
+
+      <div className="grid sm:grid-cols-2 gap-4">
         <div>
           <label className="block text-sm font-semibold text-slate-700 mb-1">Date</label>
           <EDatePicker path={`meetings.upcoming.${mi}.meetingDate`} testId={`meeting-date-${mi}`} />
@@ -327,11 +387,42 @@ function TeamsScheduler({ mi }) {
           <input type="time" data-testid={`meeting-end-${mi}`} className="editable-input" value={u.endTime || ""} onChange={(e) => update(`meetings.upcoming.${mi}.endTime`, e.target.value)} />
         </div>
       </div>
-      <button type="button" data-testid={`send-teams-invite-${mi}`} onClick={sendInvite} disabled={sending}
-        className="mt-4 inline-flex items-center justify-center gap-2 min-h-[52px] px-6 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
-        {sending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />} {sending ? "Sending…" : "Send Teams Invite to family list"}
-      </button>
-      <p className="text-sm text-slate-600 mt-2">Emails a calendar invite (.ics) with a Join Teams button to the distribution-list email set in Notifications.</p>
+
+      {hasEvent ? (
+        <div className="mt-4 bg-white border border-green-300 rounded-lg p-3" data-testid={`teams-created-${mi}`}>
+          <div className="flex items-center gap-2 text-green-800 font-semibold text-sm mb-1"><Video className="w-4 h-4" /> Teams meeting is live on the family calendar</div>
+          {u.teamsLink ? (
+            <a href={u.teamsLink} target="_blank" rel="noreferrer" data-testid={`teams-join-link-${mi}`} className="text-blue-900 font-semibold underline break-all text-sm">{u.teamsLink}</a>
+          ) : null}
+          <div className="flex flex-wrap gap-2 mt-3">
+            <button type="button" data-testid={`update-teams-meeting-${mi}`} onClick={updateMeeting} disabled={busy}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
+              {working === "update" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Update Teams meeting
+            </button>
+            <button type="button" data-testid={`cancel-teams-meeting-${mi}`} onClick={cancelMeeting} disabled={busy}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-red-700 text-white hover:bg-red-800 transition-colors disabled:opacity-60">
+              {working === "cancel" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} Cancel Teams meeting
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" data-testid={`create-teams-meeting-${mi}`} onClick={createMeeting} disabled={busy}
+          className="mt-4 inline-flex items-center justify-center gap-2 min-h-[52px] px-6 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
+          {working === "create" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Video className="w-5 h-5" />} {working === "create" ? "Creating…" : "Create Teams meeting"}
+        </button>
+      )}
+      <p className="text-sm text-slate-600 mt-2">Creates the real Teams meeting on the family calendar and invites the distribution list plus all active members. Editing here updates the invite; cancelling notifies attendees.</p>
+
+      <div className="mt-4 border-t border-indigo-200 pt-3">
+        <label className="block text-sm font-semibold text-slate-700 mb-1">Teams join link (manual override)</label>
+        <input data-testid={`meeting-teams-link-${mi}`} className="editable-input" placeholder="https://teams.microsoft.com/l/meetup-join/…"
+          value={u.teamsLink || ""} onChange={(e) => update(`meetings.upcoming.${mi}.teamsLink`, e.target.value)} />
+        <button type="button" data-testid={`send-teams-invite-${mi}`} onClick={sendInvite} disabled={sending}
+          className="mt-3 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-semibold rounded-lg bg-white border-2 border-indigo-300 text-indigo-800 hover:bg-indigo-100 transition-colors disabled:opacity-60">
+          {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {sending ? "Sending…" : "Email .ics invite"}
+        </button>
+        <p className="text-sm text-slate-600 mt-2">Optional: emails a calendar (.ics) invite with a Join button using the link above.</p>
+      </div>
     </div>
   );
 }

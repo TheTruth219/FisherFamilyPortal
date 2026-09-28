@@ -17,7 +17,7 @@ from core import (
 )
 
 import routes_auth, routes_members, routes_content, routes_contact  # noqa: F401
-import routes_files, routes_cron, routes_disbursements, routes_stripe  # noqa: F401
+import routes_files, routes_cron, routes_disbursements, routes_stripe, routes_teams  # noqa: F401
 
 app = FastAPI()
 app.include_router(api_router)
