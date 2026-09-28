@@ -1,3 +1,4 @@
+import os
 import re
 from urllib.parse import quote
 
@@ -6,6 +7,9 @@ from pydantic import BaseModel, Field
 
 from core import CONTENT_ID, api_router, db, require_admin
 import graph
+
+TEAM_NAME = os.environ.get("GRAPH_TEAM_NAME", "Fisher Family Organization")
+CHANNEL_NAME = os.environ.get("GRAPH_CHANNEL_NAME", "General")
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIME = re.compile(r"^\d{2}:\d{2}$")
@@ -25,6 +29,7 @@ class TeamsMeetingIn(BaseModel):
     purpose: str = ""
     agenda: str = ""
     attachments: list[Attachment] = []
+    postToChannel: bool = True
 
 
 def _validate_dt(m: TeamsMeetingIn):
@@ -100,14 +105,35 @@ async def teams_status(fresh: bool = False, user: dict = Depends(require_admin))
     try:
         cal = await graph.graph_request("GET", graph.org_path("/calendar?$select=id,name,owner"))
         owner = (cal or {}).get("owner") or {}
+        chan = {}
+        try:
+            tc = await graph.resolve_team_and_channel(TEAM_NAME, CHANNEL_NAME)
+            chan = {"team_found": True, "team_name": tc["team_name"], "channel_name": tc["channel_name"]}
+        except graph.GraphError as ce:
+            chan = {"team_found": False, "team_status": ce.status, "team_error": ce.text[:200]}
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": True,
-                "granted_roles": roles, "has_calendars_readwrite": has_cal, **diag,
+                "granted_roles": roles, "has_calendars_readwrite": has_cal, **diag, **chan,
                 "organizer_name": owner.get("name"), "organizer_mail": owner.get("address"),
                 "calendar_id": (cal or {}).get("id")}
     except graph.GraphError as e:
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": False,
                 "status": e.status, "granted_roles": roles, "has_calendars_readwrite": has_cal, **diag,
                 "error": e.text[:600]}
+
+
+def _channel_message_html(m: TeamsMeetingIn, join_url: str) -> str:
+    when = f"{m.meetingDate} {m.startTime}&ndash;{m.endTime} ({m.timezone})"
+    parts = [f"<h3>{m.name or 'Family Meeting'}</h3>", f"<p><b>When:</b> {when}</p>"]
+    if (m.purpose or "").strip():
+        parts.append(f"<p><b>Purpose</b></p>{m.purpose}")
+    if (m.agenda or "").strip():
+        parts.append(f"<p><b>Agenda</b></p>{m.agenda}")
+    atts = [a for a in m.attachments if (a.link or "").strip()]
+    if atts:
+        links = "".join(f'<li><a href="{a.link}">{(a.title or a.link)}</a></li>' for a in atts)
+        parts.append(f"<p><b>Documents</b></p><ul>{links}</ul>")
+    parts.append(f'<p><a href="{join_url}">Join the Microsoft Teams meeting</a></p>')
+    return "".join(parts)
 
 
 @api_router.post("/teams/meetings")
@@ -121,8 +147,17 @@ async def create_teams_meeting(body: TeamsMeetingIn, user: dict = Depends(requir
     except graph.GraphError as ex:
         raise HTTPException(status_code=400, detail=f"Microsoft Graph error creating meeting: {ex.text[:400]}")
     om = e.get("onlineMeeting") or {}
-    return {"graphEventId": e.get("id"), "joinUrl": om.get("joinUrl"), "webLink": e.get("webLink"),
-            "attendeeCount": len(attendees)}
+    join_url = om.get("joinUrl")
+    out = {"graphEventId": e.get("id"), "joinUrl": join_url, "webLink": e.get("webLink"),
+           "attendeeCount": len(attendees), "channel_posted": False}
+    if body.postToChannel and join_url:
+        try:
+            tc = await graph.resolve_team_and_channel(TEAM_NAME, CHANNEL_NAME)
+            await graph.post_channel_message(tc["team_id"], tc["channel_id"], _channel_message_html(body, join_url))
+            out.update(channel_posted=True, channel_name=tc["channel_name"], team_name=tc["team_name"])
+        except graph.GraphError as ce:
+            out.update(channel_posted=False, channel_status=ce.status, channel_error=ce.text[:300])
+    return out
 
 
 @api_router.patch("/teams/meetings/{event_id}")

@@ -283,6 +283,7 @@ function TeamsScheduler({ mi }) {
   const u = content.meetings.upcoming[mi];
   const [sending, setSending] = useState(false);
   const [working, setWorking] = useState("");
+  const [postChannel, setPostChannel] = useState(true);
   const hasEvent = !!u.graphEventId;
 
   const meetingBody = () => ({
@@ -313,9 +314,16 @@ function TeamsScheduler({ mi }) {
     if (!u.meetingDate || !u.startTime || !u.endTime) { toast.error("Set the date, start time and end time first."); return; }
     setWorking("create");
     try {
-      const { data } = await api.post("/teams/meetings", meetingBody());
+      const { data } = await api.post("/teams/meetings", { ...meetingBody(), postToChannel: postChannel });
       await persist({ graphEventId: data.graphEventId, teamsLink: data.joinUrl || u.teamsLink || "", graphWebLink: data.webLink || "" });
-      toast.success(`Teams meeting created — invited ${data.attendeeCount} attendee(s).`);
+      if (data.channel_posted) {
+        toast.success(`Created & posted to ${data.channel_name || "General"} — invited ${data.attendeeCount} attendee(s).`);
+      } else if (postChannel) {
+        toast.success(`Teams meeting created — invited ${data.attendeeCount} attendee(s).`);
+        toast.message("Not posted to the General channel yet", { description: "Install the Fisher Family Portal Teams app to enable channel posting." });
+      } else {
+        toast.success(`Teams meeting created — invited ${data.attendeeCount} attendee(s).`);
+      }
     } catch (err) {
       toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not create Teams meeting");
     } finally { setWorking(""); }
@@ -406,10 +414,16 @@ function TeamsScheduler({ mi }) {
           </div>
         </div>
       ) : (
-        <button type="button" data-testid={`create-teams-meeting-${mi}`} onClick={createMeeting} disabled={busy}
-          className="mt-4 inline-flex items-center justify-center gap-2 min-h-[52px] px-6 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
-          {working === "create" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Video className="w-5 h-5" />} {working === "create" ? "Creating…" : "Create Teams meeting"}
-        </button>
+        <div className="mt-4">
+          <label className="flex items-center gap-2 mb-3 text-sm text-slate-700" data-testid={`post-channel-toggle-${mi}`}>
+            <input type="checkbox" checked={postChannel} onChange={(e) => setPostChannel(e.target.checked)} className="w-4 h-4 accent-indigo-700" />
+            Also post to the <b>General</b> channel in Fisher Family Organization
+          </label>
+          <button type="button" data-testid={`create-teams-meeting-${mi}`} onClick={createMeeting} disabled={busy}
+            className="inline-flex items-center justify-center gap-2 min-h-[52px] px-6 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
+            {working === "create" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Video className="w-5 h-5" />} {working === "create" ? "Creating…" : "Create Teams meeting"}
+          </button>
+        </div>
       )}
       <p className="text-sm text-slate-600 mt-2">Creates the real Teams meeting on the family calendar and invites the distribution list plus all active members. Editing here updates the invite; cancelling notifies attendees.</p>
 
