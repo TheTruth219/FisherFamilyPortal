@@ -77,28 +77,36 @@ def _event_payload(m: TeamsMeetingIn, attendees: list[str], with_online: bool = 
 
 
 @api_router.get("/teams/status")
-async def teams_status(user: dict = Depends(require_admin)):
+async def teams_status(fresh: bool = False, user: dict = Depends(require_admin)):
     if not graph.graph_configured():
         return {"configured": False, "organizer": graph.organizer(), "organizer_ok": False,
                 "error": "Microsoft Graph is not configured on the server."}
     roles = []
+    claims = {}
+    if fresh:
+        graph._token_cache["value"] = None
     try:
         tok = await graph.get_token()
-        roles = graph.decode_token_claims(tok).get("roles") or []
+        claims = graph.decode_token_claims(tok)
+        roles = claims.get("roles") or []
     except graph.GraphError as e:
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": False,
                 "status": e.status, "error": "Token error: " + e.text[:400]}
+    diag = {"token_appid": claims.get("appid") or claims.get("azp"),
+            "token_app_name": claims.get("app_displayname"),
+            "token_tenant": claims.get("tid"),
+            "token_type": ("application" if claims.get("idtyp") == "app" or not claims.get("scp") else "delegated")}
     has_cal = "Calendars.ReadWrite" in roles
     try:
         cal = await graph.graph_request("GET", graph.org_path("/calendar?$select=id,name,owner"))
         owner = (cal or {}).get("owner") or {}
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": True,
-                "granted_roles": roles, "has_calendars_readwrite": has_cal,
+                "granted_roles": roles, "has_calendars_readwrite": has_cal, **diag,
                 "organizer_name": owner.get("name"), "organizer_mail": owner.get("address"),
                 "calendar_id": (cal or {}).get("id")}
     except graph.GraphError as e:
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": False,
-                "status": e.status, "granted_roles": roles, "has_calendars_readwrite": has_cal,
+                "status": e.status, "granted_roles": roles, "has_calendars_readwrite": has_cal, **diag,
                 "error": e.text[:600]}
 
 
