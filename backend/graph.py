@@ -1,4 +1,6 @@
 """Microsoft Graph client (application permissions) for portal -> Teams one-way sync."""
+import base64
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -29,6 +31,15 @@ def organizer() -> str:
 
 def org_path(suffix: str = "") -> str:
     return f"/users/{quote(organizer(), safe='')}{suffix}"
+
+
+def decode_token_claims(token: str) -> dict:
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
+    except Exception:
+        return {}
 
 
 async def get_token() -> str:

@@ -81,15 +81,25 @@ async def teams_status(user: dict = Depends(require_admin)):
     if not graph.graph_configured():
         return {"configured": False, "organizer": graph.organizer(), "organizer_ok": False,
                 "error": "Microsoft Graph is not configured on the server."}
+    roles = []
+    try:
+        tok = await graph.get_token()
+        roles = graph.decode_token_claims(tok).get("roles") or []
+    except graph.GraphError as e:
+        return {"configured": True, "organizer": graph.organizer(), "organizer_ok": False,
+                "status": e.status, "error": "Token error: " + e.text[:400]}
+    has_cal = "Calendars.ReadWrite" in roles
     try:
         cal = await graph.graph_request("GET", graph.org_path("/calendar?$select=id,name,owner"))
         owner = (cal or {}).get("owner") or {}
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": True,
+                "granted_roles": roles, "has_calendars_readwrite": has_cal,
                 "organizer_name": owner.get("name"), "organizer_mail": owner.get("address"),
                 "calendar_id": (cal or {}).get("id")}
     except graph.GraphError as e:
         return {"configured": True, "organizer": graph.organizer(), "organizer_ok": False,
-                "status": e.status, "error": e.text[:600]}
+                "status": e.status, "granted_roles": roles, "has_calendars_readwrite": has_cal,
+                "error": e.text[:600]}
 
 
 @api_router.post("/teams/meetings")
