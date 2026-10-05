@@ -106,3 +106,56 @@ async def post_channel_message(team_id: str, channel_id: str, html: str):
     return await graph_request(
         "POST", f"/teams/{team_id}/channels/{channel_id}/messages",
         json={"body": {"contentType": "html", "content": html}})
+
+
+# ---- Recording recap: resolve online meeting -> recordings -> shareable link ----
+
+async def resolve_online_meeting(join_url: str) -> dict:
+    j = await graph_request("GET", org_path("/onlineMeetings"),
+                            params={"$filter": f"JoinWebUrl eq '{join_url}'", "$top": "2"})
+    vals = (j or {}).get("value", [])
+    if not vals:
+        raise GraphError(404, "No Teams online meeting matches this join link.")
+    return vals[0]
+
+
+async def list_recordings(meeting_id: str) -> list[dict]:
+    j = await graph_request("GET", org_path(f"/onlineMeetings/{quote(meeting_id, safe='')}/recordings"))
+    return (j or {}).get("value", [])
+
+
+def drive_item_from_content_url(content_url: str):
+    parts = [p for p in (content_url or "").split("?")[0].split("/") if p]
+    try:
+        i = parts.index("drives")
+        if parts[i + 2] == "items":
+            return parts[i + 1], parts[i + 3]
+    except (ValueError, IndexError):
+        pass
+    return None
+
+
+async def find_recording_item(query: str, created_after: str | None = None):
+    q = (query or "Recording").replace("'", " ")
+    j = await graph_request("GET", org_path(f"/drive/root/search(q='{quote(q)}')"),
+                            params={"$select": "id,name,webUrl,file,size,createdDateTime,parentReference"})
+    cands = [x for x in (j or {}).get("value", [])
+             if x.get("file") and (x.get("name") or "").lower().endswith(".mp4")]
+    if created_after:
+        cands = [x for x in cands if (x.get("createdDateTime") or "") >= created_after]
+    if not cands:
+        raise GraphError(404, "The recording file is not available in the organizer's OneDrive yet.")
+    newest = max(cands, key=lambda x: x.get("createdDateTime", ""))
+    return newest["parentReference"]["driveId"], newest["id"]
+
+
+async def create_share_link(drive_id: str, item_id: str):
+    path = f"/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}/createLink"
+    try:
+        p = await graph_request("POST", path, json={"type": "view", "scope": "anonymous"})
+        return (p.get("link") or {}).get("webUrl"), "anonymous"
+    except GraphError as e:
+        if e.status not in (400, 403):
+            raise
+        p = await graph_request("POST", path, json={"type": "view", "scope": "organization"})
+        return (p.get("link") or {}).get("webUrl"), "organization"

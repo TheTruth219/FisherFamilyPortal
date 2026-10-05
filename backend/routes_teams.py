@@ -192,6 +192,55 @@ async def update_teams_meeting(event_id: str, body: TeamsMeetingIn, user: dict =
             "attendeeCount": len(attendees)}
 
 
+@api_router.post("/teams/meetings/{event_id}/recording")
+async def fetch_meeting_recording(event_id: str, user: dict = Depends(require_admin)):
+    if not graph.graph_configured():
+        raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
+    try:
+        ev = await graph.graph_request(
+            "GET", graph.org_path(f"/events/{quote(event_id, safe='')}"),
+            params={"$select": "id,subject,onlineMeeting,start"})
+    except graph.GraphError as ex:
+        if ex.status in (404, 410):
+            raise HTTPException(status_code=404, detail="This Teams meeting no longer exists.")
+        raise HTTPException(status_code=400, detail=f"Microsoft Graph error reading meeting: {ex.text[:300]}")
+    join = ((ev or {}).get("onlineMeeting") or {}).get("joinUrl")
+    if not join:
+        raise HTTPException(status_code=400, detail="This meeting has no Teams online meeting attached.")
+    try:
+        om = await graph.resolve_online_meeting(join)
+        recs = await graph.list_recordings(om["id"])
+    except graph.GraphError as ex:
+        if ex.status == 403:
+            raise HTTPException(status_code=403, detail=(
+                "Microsoft blocked reading the recording. The admin must grant "
+                "'OnlineMeetingRecording.Read.All' consent and apply a Teams application access "
+                "policy for the organizer, then try again."))
+        raise HTTPException(status_code=400, detail=f"Microsoft Graph error reading recordings: {ex.text[:300]}")
+    if not recs:
+        raise HTTPException(status_code=409, detail=(
+            "The recording isn't published yet. Teams usually posts it within a few minutes "
+            "of the meeting ending — try again shortly."))
+    rec = max(recs, key=lambda x: x.get("createdDateTime", ""))
+    try:
+        ids = graph.drive_item_from_content_url(rec.get("recordingContentUrl") or "")
+        if ids:
+            drive_id, item_id = ids
+        else:
+            start = ((ev.get("start") or {}).get("dateTime"))
+            drive_id, item_id = await graph.find_recording_item(ev.get("subject") or "Recording", start)
+        url, scope = await graph.create_share_link(drive_id, item_id)
+    except graph.GraphError as ex:
+        if ex.status == 403:
+            raise HTTPException(status_code=403, detail=(
+                "Microsoft blocked creating a share link. The admin must grant 'Files.ReadWrite.All' "
+                "consent (and enable link sharing in SharePoint) to produce a link family members can open."))
+        raise HTTPException(status_code=400, detail=f"Microsoft Graph error creating link: {ex.text[:300]}")
+    if not url:
+        raise HTTPException(status_code=400, detail="Microsoft did not return a shareable link for the recording.")
+    return {"url": url, "scope": scope, "createdDateTime": rec.get("createdDateTime")}
+
+
 @api_router.post("/teams/meetings/{event_id}/cancel")
 async def cancel_teams_meeting(event_id: str, user: dict = Depends(require_admin)):
     if not graph.graph_configured():

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarClock, Video, FileText, HelpCircle, ListChecks, Send, Upload, Loader2, Trash2, Paperclip, Clock, Plus, AlignLeft, GripVertical, ChevronUp, ChevronDown } from "lucide-react";
+import { CalendarClock, Video, FileText, HelpCircle, ListChecks, Send, Upload, Loader2, Trash2, Paperclip, Clock, Plus, AlignLeft, GripVertical, ChevronUp, ChevronDown, PlayCircle } from "lucide-react";
 import { toast } from "sonner";
 import Layout, { SectionCard } from "@/components/Layout";
 import { useContent, newId } from "@/context/ContentContext";
@@ -371,6 +371,25 @@ function TeamsScheduler({ mi }) {
     } finally { setWorking(""); }
   };
 
+  const fetchRecording = async () => {
+    setWorking("recording");
+    try {
+      const { data } = await api.post(`/teams/meetings/${encodeURIComponent(u.graphEventId)}/recording`);
+      await persist({ recordingUrl: data.url || "", recordingScope: data.scope || "" });
+      if (data.scope === "organization") {
+        toast.success("Recording link added.");
+        toast.message("Note: this link only opens for people signed in to your Microsoft organization.", { description: "Enable anonymous link sharing in SharePoint for a fully public link." });
+      } else {
+        toast.success("Recording link added — anyone with the link can watch.");
+      }
+    } catch (err) {
+      const status = err.response?.status;
+      const msg = formatApiErrorDetail(err.response?.data?.detail);
+      if (status === 409) toast.message("Recording not ready yet", { description: msg });
+      else toast.error(msg || "Could not fetch the recording");
+    } finally { setWorking(""); }
+  };
+
   const sendInvite = async () => {
     if (!u.teamsLink || !/^https?:\/\//i.test(u.teamsLink.trim())) { toast.error("Add a valid Microsoft Teams join link first."); return; }
     if (!u.meetingDate || !u.startTime || !u.endTime) { toast.error("Set the date, start time and end time first."); return; }
@@ -457,11 +476,21 @@ function TeamsScheduler({ mi }) {
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60">
               {working === "update" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Update Teams meeting
             </button>
+            <button type="button" data-testid={`fetch-recording-${mi}`} onClick={fetchRecording} disabled={busy}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-white border-2 border-indigo-300 text-indigo-800 hover:bg-indigo-100 transition-colors disabled:opacity-60">
+              {working === "recording" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Video className="w-4 h-4" />} {u.recordingUrl ? "Refresh recording link" : "Fetch recording link"}
+            </button>
             <button type="button" data-testid={`cancel-teams-meeting-${mi}`} onClick={cancelMeeting} disabled={busy}
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-red-700 text-white hover:bg-red-800 transition-colors disabled:opacity-60">
               {working === "cancel" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} Cancel Teams meeting
             </button>
           </div>
+          {u.recordingUrl && (
+            <div className="mt-3 flex items-center gap-2 text-sm">
+              <PlayCircle className="w-4 h-4 text-indigo-700 flex-shrink-0" />
+              <a href={u.recordingUrl} target="_blank" rel="noreferrer" data-testid={`recording-link-edit-${mi}`} className="text-blue-900 font-semibold underline break-all">Recording recap link {u.recordingScope === "organization" ? "(organization sign-in required)" : "(public)"}</a>
+            </div>
+          )}
         </div>
       ) : (
         <div className="mt-4">
@@ -536,6 +565,12 @@ export default function Meetings() {
                     <a href={joinLink} target="_blank" rel="noreferrer" data-testid={`join-meeting-${i}`}
                       className="w-full sm:w-auto min-h-[56px] px-6 text-lg font-bold rounded-lg inline-flex items-center justify-center gap-2 bg-indigo-700 text-white hover:bg-indigo-800 transition-colors">
                       <Video className="w-5 h-5" /> Join Microsoft Teams meeting
+                    </a>
+                  )}
+                  {u.recordingUrl && (
+                    <a href={u.recordingUrl} target="_blank" rel="noreferrer" data-testid={`watch-recording-${i}`}
+                      className="w-full sm:w-auto min-h-[56px] px-6 text-lg font-bold rounded-lg inline-flex items-center justify-center gap-2 bg-white text-indigo-800 border-2 border-indigo-700 hover:bg-indigo-50 transition-colors">
+                      <PlayCircle className="w-5 h-5" /> Watch recording
                     </a>
                   )}
                   <Link to="/contact" data-testid={`upcoming-question-${i}`} className="w-full sm:w-auto min-h-[56px] px-6 text-lg font-bold rounded-lg inline-flex items-center justify-center gap-2 bg-white text-blue-900 border-2 border-blue-900 hover:bg-slate-50 transition-colors">
