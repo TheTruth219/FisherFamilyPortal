@@ -29,8 +29,18 @@ def organizer() -> str:
     return (os.environ.get("GRAPH_ORGANIZER") or "").strip()
 
 
+def organizer_id() -> str:
+    """Object id (GUID) of the organizer. Required by the /onlineMeetings endpoints
+    (which reject UPN/email); calendar & drive endpoints accept the UPN."""
+    return (os.environ.get("GRAPH_ORGANIZER_ID") or "").strip() or organizer()
+
+
 def org_path(suffix: str = "") -> str:
     return f"/users/{quote(organizer(), safe='')}{suffix}"
+
+
+def om_path(suffix: str = "") -> str:
+    return f"/users/{quote(organizer_id(), safe='')}{suffix}"
 
 
 def decode_token_claims(token: str) -> dict:
@@ -111,7 +121,7 @@ async def post_channel_message(team_id: str, channel_id: str, html: str):
 # ---- Recording recap: resolve online meeting -> recordings -> shareable link ----
 
 async def resolve_online_meeting(join_url: str) -> dict:
-    j = await graph_request("GET", org_path("/onlineMeetings"),
+    j = await graph_request("GET", om_path("/onlineMeetings"),
                             params={"$filter": f"JoinWebUrl eq '{join_url}'", "$top": "2"})
     vals = (j or {}).get("value", [])
     if not vals:
@@ -120,7 +130,7 @@ async def resolve_online_meeting(join_url: str) -> dict:
 
 
 async def list_recordings(meeting_id: str) -> list[dict]:
-    j = await graph_request("GET", org_path(f"/onlineMeetings/{quote(meeting_id, safe='')}/recordings"))
+    j = await graph_request("GET", om_path(f"/onlineMeetings/{quote(meeting_id, safe='')}/recordings"))
     return (j or {}).get("value", [])
 
 
