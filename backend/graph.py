@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -145,18 +146,49 @@ def drive_item_from_content_url(content_url: str):
     return None
 
 
-async def find_recording_item(query: str, created_after: str | None = None):
-    q = (query or "Recording").replace("'", " ")
-    j = await graph_request("GET", org_path(f"/drive/root/search(q='{quote(q)}')"),
-                            params={"$select": "id,name,webUrl,file,size,createdDateTime,parentReference"})
-    cands = [x for x in (j or {}).get("value", [])
-             if x.get("file") and (x.get("name") or "").lower().endswith(".mp4")]
-    if created_after:
-        cands = [x for x in cands if (x.get("createdDateTime") or "") >= created_after]
-    if not cands:
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def _parse_dt(t: str):
+    try:
+        return datetime.fromisoformat((t or "").replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+async def _recording_mp4s() -> list[dict]:
+    """Scheduled-meeting recordings land in the organizer's OneDrive /Recordings folder."""
+    sel = {"$select": "id,name,webUrl,file,size,createdDateTime,parentReference"}
+    files: list[dict] = []
+    try:
+        j = await graph_request("GET", org_path("/drive/root:/Recordings:/children"), params=sel)
+        files = (j or {}).get("value", [])
+    except GraphError as e:
+        if e.status != 404:
+            raise
+    if not files:
+        j = await graph_request("GET", org_path("/drive/root/search(q='Meeting Recording')"), params=sel)
+        files = (j or {}).get("value", [])
+    return [x for x in files if x.get("file") and (x.get("name") or "").lower().endswith(".mp4")]
+
+
+async def find_recording_item(subject: str = "", near_time: str | None = None):
+    files = await _recording_mp4s()
+    if not files:
         raise GraphError(404, "The recording file is not available in the organizer's OneDrive yet.")
-    newest = max(cands, key=lambda x: x.get("createdDateTime", ""))
-    return newest["parentReference"]["driveId"], newest["id"]
+    subj = _norm(subject)
+    if subj:
+        matches = [f for f in files if subj in _norm(f.get("name"))]
+        if matches:
+            files = matches
+    nt = _parse_dt(near_time) if near_time else None
+    if nt:
+        files = sorted(files, key=lambda f: abs(((_parse_dt(f.get("createdDateTime")) or nt) - nt).total_seconds()))
+        best = files[0]
+    else:
+        best = max(files, key=lambda x: x.get("createdDateTime", ""))
+    return best["parentReference"]["driveId"], best["id"]
 
 
 async def create_share_link(drive_id: str, item_id: str):

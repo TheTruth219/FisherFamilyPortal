@@ -227,8 +227,7 @@ async def fetch_meeting_recording(event_id: str, user: dict = Depends(require_ad
         if ids:
             drive_id, item_id = ids
         else:
-            start = ((ev.get("start") or {}).get("dateTime"))
-            drive_id, item_id = await graph.find_recording_item(ev.get("subject") or "Recording", start)
+            drive_id, item_id = await graph.find_recording_item(ev.get("subject") or "", rec.get("createdDateTime"))
         url, scope = await graph.create_share_link(drive_id, item_id)
     except graph.GraphError as ex:
         if ex.status == 403:
