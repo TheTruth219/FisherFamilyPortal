@@ -302,6 +302,21 @@ def _norm_join(u: str) -> str:
     return (u or "").split("?")[0].strip().rstrip("/").lower()
 
 
+async def _delete_recording_subscriptions():
+    try:
+        subs = await graph.list_subscriptions()
+    except graph.GraphError:
+        return
+    oid = graph.organizer_id().lower()
+    for s in subs:
+        res = (s.get("resource") or "").lower()
+        if "getallrecordings" in res and (not oid or oid in res):
+            try:
+                await graph.delete_subscription(s.get("id"))
+            except graph.GraphError:
+                pass
+
+
 async def _ensure_subscription(force_create: bool = False):
     if not graph.graph_configured() or not _client_state():
         return None
@@ -323,11 +338,10 @@ async def _ensure_subscription(force_create: bool = False):
             if e.status not in (404, 410):
                 await db.graph_subscriptions.update_one({"_id": SUB_KEY}, {"$set": {"last_error": e.text[:300], "updated_at": now}}, upsert=True)
                 # fall through to recreate
-    if force_create and sid:
-        try:
-            await graph.delete_subscription(sid)
-        except graph.GraphError:
-            pass
+    # Graph allows only ONE getAllRecordings subscription per app+user+tenant. Delete any that
+    # already exist for this resource (including leftovers from another environment, e.g. preview)
+    # so creating a fresh one for THIS environment's callback URL never hits the limit.
+    await _delete_recording_subscriptions()
     r = await graph.create_subscription(_recording_resource(), notif_url, life_url, _client_state())
     await db.graph_subscriptions.update_one(
         {"_id": SUB_KEY},

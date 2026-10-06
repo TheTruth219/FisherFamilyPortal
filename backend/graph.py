@@ -231,6 +231,11 @@ async def delete_subscription(sid: str):
     return await graph_request("DELETE", f"/subscriptions/{quote(sid, safe='')}")
 
 
+async def list_subscriptions() -> list[dict]:
+    j = await graph_request("GET", "/subscriptions")
+    return (j or {}).get("value", [])
+
+
 async def get_online_meeting(meeting_id: str) -> dict:
     return await graph_request("GET", om_path(f"/onlineMeetings/{quote(meeting_id, safe='')}"),
                                params={"$select": "id,joinWebUrl,subject"})
