@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarClock, Video, FileText, HelpCircle, ListChecks, Send, Upload, Loader2, Trash2, Paperclip, Clock, Plus, AlignLeft, GripVertical, ChevronUp, ChevronDown, PlayCircle } from "lucide-react";
+import { CalendarClock, Video, FileText, HelpCircle, ListChecks, Send, Upload, Loader2, Trash2, Paperclip, Clock, Plus, AlignLeft, GripVertical, ChevronUp, ChevronDown, PlayCircle, BellRing } from "lucide-react";
 import { toast } from "sonner";
 import Layout, { SectionCard } from "@/components/Layout";
 import { useContent, newId } from "@/context/ContentContext";
@@ -163,6 +163,48 @@ function PastMeetingDocs({ i }) {
 }
 
 const ROLE_OPTIONS = [["member", "Member"], ["business_member", "Business"], ["committee_member", "Committee"], ["admin", "Admin"]];
+
+function RecordingAutoFetch() {
+  const { editMode } = useContent();
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (editMode) api.get("/teams/notifications/status").then((r) => setStatus(r.data)).catch(() => {});
+  }, [editMode]);
+  if (!editMode) return null;
+  const enable = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/teams/notifications/subscribe");
+      setStatus({ active: true, expiration: data.expiration });
+      toast.success("Automatic recording recaps enabled.");
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not enable automatic recaps");
+    } finally { setBusy(false); }
+  };
+  const active = status?.active;
+  const expNice = status?.expiration ? new Date(status.expiration).toLocaleString() : "";
+  return (
+    <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50 border border-indigo-200 rounded-lg p-4" data-testid="recording-autofetch-card">
+      <div className="flex items-start gap-3 min-w-0">
+        <BellRing className={`w-5 h-5 mt-0.5 flex-shrink-0 ${active ? "text-indigo-700" : "text-slate-400"}`} />
+        <div className="min-w-0">
+          <div className="font-semibold text-slate-900">Automatic recording recaps {active && <span className="text-sm font-normal text-green-700">· On</span>}</div>
+          <div className="text-sm text-slate-600">
+            {active
+              ? `When Teams publishes a meeting's recording, the portal adds the Watch recording link automatically.${expNice ? " Renews " + expNice + "." : ""}`
+              : "Turn on to let the portal fill in recording links automatically — no need to press Fetch."}
+          </div>
+          {status?.last_error && <div className="text-xs text-red-600 mt-1 break-all">Last error: {status.last_error}</div>}
+        </div>
+      </div>
+      <button type="button" data-testid="enable-recording-autofetch" onClick={enable} disabled={busy}
+        className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 font-bold rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 transition-colors disabled:opacity-60 flex-shrink-0">
+        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <BellRing className="w-4 h-4" />} {active ? "Renew now" : "Enable auto recaps"}
+      </button>
+    </div>
+  );
+}
 
 const SECTION_TEMPLATES = [
   { type: "description", label: "Description", icon: AlignLeft, kind: "text" },
@@ -528,6 +570,7 @@ export default function Meetings() {
   return (
     <Layout title="Meetings" subtitle="Upcoming and past family meetings, agendas, and minutes." testId="meetings-page">
       <SectionCard title="Upcoming Meetings" testId="upcoming-meetings-section">
+        <RecordingAutoFetch />
         <div className="space-y-4">
           {(m.upcoming || []).map((u, i) => {
             const joinLink = u.teamsLink || (u.location && u.location !== "#" ? u.location : "");

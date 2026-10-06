@@ -1,11 +1,13 @@
 import os
 import re
+import secrets
+from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from core import CONTENT_ID, api_router, db, require_admin
+from core import CONTENT_ID, WEBHOOK_CRON_SECRET, api_router, db, require_admin
 import graph
 
 TEAM_NAME = os.environ.get("GRAPH_TEAM_NAME", "Fisher Family Organization")
@@ -65,8 +67,10 @@ async def _attendee_emails(body: "TeamsMeetingIn") -> list[str]:
     return sorted(emails)
 
 
-def _event_body_html(m: TeamsMeetingIn) -> str:
+def _event_body_html(m: TeamsMeetingIn, join_url: str = "") -> str:
     parts = []
+    if (join_url or "").strip():
+        parts.append(f'<p><a href="{join_url}">Join the Microsoft Teams meeting</a></p>')
     if (m.purpose or "").strip():
         parts.append(f"<p><b>Purpose</b></p>{m.purpose}")
     if (m.agenda or "").strip():
@@ -79,11 +83,11 @@ def _event_body_html(m: TeamsMeetingIn) -> str:
     return "".join(parts)
 
 
-def _event_payload(m: TeamsMeetingIn, attendees: list[str], with_online: bool = True) -> dict:
+def _event_payload(m: TeamsMeetingIn, attendees: list[str], with_online: bool = True, join_url: str = "") -> dict:
     tz = m.timezone or "America/Chicago"
     payload = {
         "subject": m.name or "Family Meeting",
-        "body": {"contentType": "HTML", "content": _event_body_html(m)},
+        "body": {"contentType": "HTML", "content": _event_body_html(m, join_url)},
         "start": {"dateTime": f"{m.meetingDate}T{m.startTime}:00", "timeZone": tz},
         "end": {"dateTime": f"{m.meetingDate}T{m.endTime}:00", "timeZone": tz},
         "attendees": [{"emailAddress": {"address": a}, "type": "required"} for a in attendees],
@@ -179,16 +183,26 @@ async def update_teams_meeting(event_id: str, body: TeamsMeetingIn, user: dict =
         raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
     _validate_dt(body)
     attendees = await _attendee_emails(body)
+    # Read the existing join URL so we can re-inject the Teams "Join" link into the event body.
+    # A PATCH to body.content overwrites Graph's auto-generated join block, which would otherwise
+    # leave newly-added attendees with an invite that has no Teams link.
+    join_url = ""
+    try:
+        cur = await graph.graph_request(
+            "GET", graph.org_path(f"/events/{quote(event_id, safe='')}"), params={"$select": "onlineMeeting"})
+        join_url = ((cur or {}).get("onlineMeeting") or {}).get("joinUrl") or ""
+    except graph.GraphError:
+        pass
     try:
         e = await graph.graph_request(
             "PATCH", graph.org_path(f"/events/{quote(event_id, safe='')}"),
-            json=_event_payload(body, attendees, with_online=False))
+            json=_event_payload(body, attendees, with_online=False, join_url=join_url))
     except graph.GraphError as ex:
         if ex.status in (404, 410):
             raise HTTPException(status_code=404, detail="This Teams meeting no longer exists. Create it again.")
         raise HTTPException(status_code=400, detail=f"Microsoft Graph error updating meeting: {ex.text[:400]}")
     om = (e or {}).get("onlineMeeting") or {}
-    return {"graphEventId": event_id, "joinUrl": om.get("joinUrl"), "webLink": (e or {}).get("webLink"),
+    return {"graphEventId": event_id, "joinUrl": om.get("joinUrl") or join_url, "webLink": (e or {}).get("webLink"),
             "attendeeCount": len(attendees)}
 
 
@@ -223,12 +237,7 @@ async def fetch_meeting_recording(event_id: str, user: dict = Depends(require_ad
             "of the meeting ending — try again shortly."))
     rec = max(recs, key=lambda x: x.get("createdDateTime", ""))
     try:
-        ids = graph.drive_item_from_content_url(rec.get("recordingContentUrl") or "")
-        if ids:
-            drive_id, item_id = ids
-        else:
-            drive_id, item_id = await graph.find_recording_item(ev.get("subject") or "", rec.get("createdDateTime"))
-        url, scope = await graph.create_share_link(drive_id, item_id)
+        url, scope = await _share_link_for_recording(rec, ev.get("subject") or "")
     except graph.GraphError as ex:
         if ex.status == 403:
             raise HTTPException(status_code=403, detail=(
@@ -259,3 +268,195 @@ async def cancel_teams_meeting(event_id: str, user: dict = Depends(require_admin
             if ex2.status in (404, 410):
                 return {"ok": True, "already_gone": True}
             raise HTTPException(status_code=400, detail=f"Microsoft Graph error cancelling meeting: {ex2.text[:400]}")
+
+
+# ---- Shared: build a shareable link from a recording object ----
+
+async def _share_link_for_recording(rec: dict, subject: str = ""):
+    ids = graph.drive_item_from_content_url(rec.get("recordingContentUrl") or "")
+    if ids:
+        drive_id, item_id = ids
+    else:
+        drive_id, item_id = await graph.find_recording_item(subject, rec.get("createdDateTime"))
+    return await graph.create_share_link(drive_id, item_id)
+
+
+# ---- Auto recaps: Graph change-notification subscription + webhook ----
+
+SUB_KEY = "recordings"
+
+
+def _notif_base() -> str:
+    return (os.environ.get("FRONTEND_URL") or "").rstrip("/")
+
+
+def _client_state() -> str:
+    return (os.environ.get("GRAPH_WEBHOOK_STATE") or "").strip()
+
+
+def _recording_resource() -> str:
+    return f"users/{graph.organizer_id()}/onlineMeetings/getAllRecordings"
+
+
+def _norm_join(u: str) -> str:
+    return (u or "").split("?")[0].strip().rstrip("/").lower()
+
+
+async def _ensure_subscription(force_create: bool = False):
+    if not graph.graph_configured() or not _client_state():
+        return None
+    base = _notif_base()
+    if not base.startswith("https://"):
+        return None
+    notif_url = f"{base}/api/teams/notifications"
+    life_url = f"{base}/api/teams/notifications/lifecycle"
+    now = datetime.now(timezone.utc).isoformat()
+    doc = await db.graph_subscriptions.find_one({"_id": SUB_KEY})
+    sid = (doc or {}).get("subscription_id")
+    if sid and not force_create:
+        try:
+            r = await graph.renew_subscription(sid)
+            await db.graph_subscriptions.update_one(
+                {"_id": SUB_KEY}, {"$set": {"expiration": r.get("expirationDateTime"), "last_error": None, "updated_at": now}}, upsert=True)
+            return r
+        except graph.GraphError as e:
+            if e.status not in (404, 410):
+                await db.graph_subscriptions.update_one({"_id": SUB_KEY}, {"$set": {"last_error": e.text[:300], "updated_at": now}}, upsert=True)
+                # fall through to recreate
+    if force_create and sid:
+        try:
+            await graph.delete_subscription(sid)
+        except graph.GraphError:
+            pass
+    r = await graph.create_subscription(_recording_resource(), notif_url, life_url, _client_state())
+    await db.graph_subscriptions.update_one(
+        {"_id": SUB_KEY},
+        {"$set": {"subscription_id": r.get("id"), "expiration": r.get("expirationDateTime"),
+                  "resource": r.get("resource"), "last_error": None, "updated_at": now}}, upsert=True)
+    return r
+
+
+async def _apply_recording_to_meeting(join_web_url: str, subject: str, rec: dict) -> bool:
+    doc = await db.settings.find_one({"_id": CONTENT_ID})
+    if not doc:
+        return False
+    content = doc.get("content") or {}
+    meetings = content.get("meetings") or {}
+    njoin = _norm_join(join_web_url)
+    target = None
+    for scope in ("upcoming", "past"):
+        for mtg in meetings.get(scope) or []:
+            if njoin and _norm_join(mtg.get("teamsLink")) == njoin:
+                target = mtg
+                break
+        if target:
+            break
+    if target is None:
+        return False
+    if target.get("recordingUrl"):
+        return True
+    try:
+        url, scope_kind = await _share_link_for_recording(rec, subject or target.get("name") or "")
+    except graph.GraphError:
+        return False
+    target["recordingUrl"] = url
+    target["recordingScope"] = scope_kind
+    await db.settings.update_one(
+        {"_id": CONTENT_ID}, {"$set": {"content": content, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    return True
+
+
+async def _process_recording_notification(n: dict):
+    res = n.get("resource") or ((n.get("resourceData") or {}).get("@odata.id"))
+    if not res:
+        return
+    try:
+        rec = await graph.graph_request("GET", "/" + res.lstrip("/"))
+    except graph.GraphError:
+        return
+    rid = rec.get("id")
+    if rid and await db.graph_recording_events.find_one({"_id": rid}):
+        return
+    mid = rec.get("meetingId")
+    if not mid:
+        return
+    join, subject = "", ""
+    try:
+        om = await graph.get_online_meeting(mid)
+        join = om.get("joinWebUrl") or ""
+        subject = om.get("subject") or ""
+    except graph.GraphError:
+        pass
+    applied = await _apply_recording_to_meeting(join, subject, rec)
+    now = datetime.now(timezone.utc)
+    await db.graph_subscriptions.update_one({"_id": SUB_KEY}, {"$set": {"last_notification_at": now.isoformat()}}, upsert=True)
+    if rid and applied:
+        await db.graph_recording_events.insert_one({"_id": rid, "created_at": now})
+
+
+@api_router.post("/teams/notifications")
+async def teams_notifications(request: Request, background_tasks: BackgroundTasks):
+    token = request.query_params.get("validationToken")
+    if token is not None:
+        return Response(content=token, media_type="text/plain")
+    body = await request.json()
+    for n in body.get("value", []):
+        if not secrets.compare_digest(str(n.get("clientState", "")), _client_state()):
+            continue
+        if n.get("changeType") == "created":
+            background_tasks.add_task(_process_recording_notification, n)
+    return Response(status_code=202)
+
+
+@api_router.post("/teams/notifications/lifecycle")
+async def teams_notifications_lifecycle(request: Request, background_tasks: BackgroundTasks):
+    token = request.query_params.get("validationToken")
+    if token is not None:
+        return Response(content=token, media_type="text/plain")
+    body = await request.json()
+    for n in body.get("value", []):
+        if not secrets.compare_digest(str(n.get("clientState", "")), _client_state()):
+            continue
+        ev = n.get("lifecycleEvent")
+        if ev == "reauthorizationRequired":
+            background_tasks.add_task(_ensure_subscription, False)
+        elif ev == "subscriptionRemoved":
+            background_tasks.add_task(_ensure_subscription, True)
+    return Response(status_code=202)
+
+
+@api_router.post("/teams/notifications/subscribe")
+async def subscribe_recordings(user: dict = Depends(require_admin)):
+    if not graph.graph_configured():
+        raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
+    if not _client_state():
+        raise HTTPException(status_code=400, detail="Server is missing GRAPH_WEBHOOK_STATE; cannot enable automatic recaps.")
+    if not _notif_base().startswith("https://"):
+        raise HTTPException(status_code=400, detail="Server FRONTEND_URL is not an https origin; cannot register the webhook.")
+    try:
+        r = await _ensure_subscription(force_create=True)
+    except graph.GraphError as e:
+        raise HTTPException(status_code=400, detail=f"Microsoft Graph could not create the subscription: {e.text[:300]}")
+    return {"ok": True, "subscriptionId": (r or {}).get("id"), "expiration": (r or {}).get("expirationDateTime")}
+
+
+@api_router.get("/teams/notifications/status")
+async def recordings_subscription_status(user: dict = Depends(require_admin)):
+    doc = await db.graph_subscriptions.find_one({"_id": SUB_KEY}) or {}
+    return {"active": bool(doc.get("subscription_id")), "expiration": doc.get("expiration"),
+            "last_error": doc.get("last_error"), "last_notification_at": doc.get("last_notification_at")}
+
+
+@api_router.post("/cron/teams-recording-subscription")
+async def cron_renew_recording_subscription(request: Request, background_tasks: BackgroundTasks):
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else ""
+    if not WEBHOOK_CRON_SECRET or not secrets.compare_digest(token, WEBHOOK_CRON_SECRET):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or ""
+    if run_id:
+        if await db.cron_runs.find_one({"_id": run_id}):
+            return {"ok": True, "duplicate": True}
+        await db.cron_runs.insert_one({"_id": run_id, "created_at": datetime.now(timezone.utc)})
+    background_tasks.add_task(_ensure_subscription, False)
+    return {"ok": True}

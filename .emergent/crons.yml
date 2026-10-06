@@ -7,3 +7,11 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+
+  - name: teams-recording-subscription
+    description: "Renews (or recreates) the Microsoft Graph subscription that notifies us when a Teams meeting recording is published. Graph caps this subscription at ~3 days; we renew every 12h."
+    cron: "0 */12 * * *"
+    timezone: "UTC"
+    endpoint: "{{BASE_URL}}/api/cron/teams-recording-subscription"
+    method: POST
+    enabled: true

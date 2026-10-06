@@ -201,3 +201,36 @@ async def create_share_link(drive_id: str, item_id: str):
             raise
         p = await graph_request("POST", path, json={"type": "view", "scope": "organization"})
         return (p.get("link") or {}).get("webUrl"), "organization"
+
+
+# ---- Change-notification subscriptions (recording availability) ----
+
+def _sub_expiration(minutes: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+
+
+async def create_subscription(resource: str, notification_url: str, lifecycle_url: str,
+                              client_state: str, minutes: int = 4200) -> dict:
+    body = {
+        "changeType": "created",
+        "notificationUrl": notification_url,
+        "lifecycleNotificationUrl": lifecycle_url,
+        "resource": resource,
+        "expirationDateTime": _sub_expiration(minutes),
+        "clientState": client_state,
+    }
+    return await graph_request("POST", "/subscriptions", json=body)
+
+
+async def renew_subscription(sid: str, minutes: int = 4200) -> dict:
+    return await graph_request("PATCH", f"/subscriptions/{quote(sid, safe='')}",
+                               json={"expirationDateTime": _sub_expiration(minutes)})
+
+
+async def delete_subscription(sid: str):
+    return await graph_request("DELETE", f"/subscriptions/{quote(sid, safe='')}")
+
+
+async def get_online_meeting(meeting_id: str) -> dict:
+    return await graph_request("GET", om_path(f"/onlineMeetings/{quote(meeting_id, safe='')}"),
+                               params={"$select": "id,joinWebUrl,subject"})
