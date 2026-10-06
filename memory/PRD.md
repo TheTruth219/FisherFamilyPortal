@@ -206,3 +206,18 @@ See /app/memory/test_credentials.md (admin thetruth219@gmail.com / FisherAdmin#2
 - Fix: update_teams_meeting now GETs the existing onlineMeeting.joinUrl first and re-injects a "Join the Microsoft Teams meeting" link into the body (_event_body_html(m, join_url); _event_payload(..., join_url=...)). isOnlineMeeting left untouched so the native Teams block stays too.
 - VERIFIED via safe live create→patch→get→delete (0 attendees, no emails): after update the join link is present in body AND the event is still an online meeting.
 
+### Recording-subscription single-slot limit fix (2026-06) — FIXED & VERIFIED
+- Symptom: "Enable auto recaps" in production failed: ExtensionError "App ... has reached its limit of '1' ... getAllRecordings subscription on tenant". Microsoft allows only ONE getAllRecordings subscription per app+user+tenant. A leftover subscription created during preview testing (notificationUrl = preview URL) occupied the slot; production couldn't create its own.
+- Fix: _ensure_subscription now calls _delete_recording_subscriptions() (graph.list_subscriptions() → delete any getAllRecordings sub for this organizer) BEFORE creating, so a fresh subscription for the current environment's callback URL never hits the limit (self-heals across preview/prod). Freed the stuck slot live and cleared the stale preview DB record.
+- NOTE: preview and prod share the same Graph app/user/tenant and the single slot; keep auto-recaps owned by PRODUCTION (the renewal cron only runs in prod). Don't re-enable from preview or it will steal the slot/callback.
+
+### Calendar/organizer clarification (2026-06)
+- All portal Teams meetings are created on GRAPH_ORGANIZER = stephen@cefisherfamily.org (object id 6408e168-...). spowers@cefisherfamily.org is NOT a valid user in the tenant (Graph ErrorInvalidUser). Verified portal create lands on stephen@'s calendar with a real Teams link (online=True). User's missing "Test Meeting" was dated Oct 2027 and online=False (created directly in Teams, not via portal); their Teams calendar also had a filter applied.
+
+### Member CSV bulk-import (2026-06) — DONE & VERIFIED
+- Request: add ~64 family members from a CSV as normal Members so they can sign in with magic links.
+- Backend: POST /api/members/bulk-import (admin) in routes_members.py. Body {members:[{first_name,last_name,email,role=member}], send_invites:bool=False}. Idempotent (skips existing emails + in-batch dupes), validates email, defaults role=member, optionally emails each new member a magic-link invite. Returns created/skipped/invalid counts + lists.
+- Frontend: MembersAdmin.jsx "Bulk Import Members (CSV)" card — browser-side CSV parser (handles quoted fields; maps First/Last/Email or a single Name column), file input, "email sign-in link now" checkbox (default OFF), result summary. testids: bulk-import-section, import-csv-file, import-send-invites, import-run-btn, import-result.
+- VERIFIED: backend 64 created → re-run 64 skipped → invalid rejected. Frontend (testing agent, 100%): login → upload → Run1 created 2, Run2 skipped 2, member count updated, no emails. Members can then sign in via magic link from the login page (request-link works for any active member) even if invites weren't emailed.
+- PRODUCTION ACTION: the ~64 real members were imported into PREVIEW only (separate DB). To add them to PRODUCTION, after deploy the admin uploads the same CSV via Members → Bulk Import on the LIVE site (optionally ticking "email sign-in link now").
+

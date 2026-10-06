@@ -1,0 +1,22 @@
+{
+  "summary": "Frontend-only validation of Bulk Import Members (CSV) on /members. Admin login succeeded, Members page loaded with bulk-import-section visible, CSV upload parsed and POSTed successfully. Run 1 (new emails) returned 'Added 2 new member(s)' and Family Members count increased 67 -> 69. Run 2 (same CSV, idempotency) returned 'Added 0 new member(s). Skipped 2 email(s) already in the portal.' Toasts also matched ('Imported 2 member(s); 0 already existed.' and 'Imported 0 member(s); 2 already existed.'). Send-invites checkbox was unchecked throughout, so no emails sent.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Minor UX: imported members do not auto-scroll into view or get highlighted after a successful import. Count badge (Family Members (69)) does update, which is sufficient, but a highlight-on-insert or scroll-to-new would improve feedback.",
+    "The import-result SectionCard is reused on repeat imports (replaces previous text). Working as intended, but consider clearing the file-input display when a new file is chosen vs reusing the previous selection."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (not retested)", "frontend": "100%"},
+  "test_credentials": "admin: stephen@cloudpoweredtech.com / FisherAdmin2026! (worked via UI password login)",
+  "seed_data_creation": "/tmp/new_members.csv with header 'First Name,Last Name,Email' and rows qa.personA.unique1@example.com, qa.personB.unique2@example.com. Both are now persisted in the Members list (count 67 -> 69).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Members qa.personA.unique1@example.com and qa.personB.unique2@example.com now exist in the DB from this run. Future import tests should either use fresh emails or expect them to be skipped-existing. Browser login via data-testid email-input / password-input / password-login-btn works and session persists for subsequent navigation to /members and the authenticated POST /api/members/bulk-import call."
+}
