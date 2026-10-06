@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { UserPlus, Mail, ShieldAlert, Send, Bell, Database, Pencil, X } from "lucide-react";
+import { UserPlus, Mail, ShieldAlert, Send, Bell, Database, Pencil, X, Upload } from "lucide-react";
 import { toast } from "sonner";
 import Layout, { SectionCard } from "@/components/Layout";
 import { api, formatApiErrorDetail } from "@/lib/api";
@@ -27,6 +27,10 @@ export default function MembersAdmin() {
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ first_name: "", last_name: "", email: "", role: "member" });
   const [inviting, setInviting] = useState(false);
+  const [importFile, setImportFile] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState(null);
+  const [sendInvites, setSendInvites] = useState(false);
 
   const inputClass =
     "min-h-[52px] text-lg p-3 border-2 border-slate-300 rounded-lg focus:border-blue-900 focus:ring-2 focus:ring-blue-900 focus:outline-none w-full bg-white text-slate-900";
@@ -58,6 +62,58 @@ export default function MembersAdmin() {
       toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Could not invite member");
     } finally {
       setInviting(false);
+    }
+  };
+
+  const parseCsv = (text) => {
+    const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter((l) => l.trim());
+    if (!lines.length) return [];
+    const splitRow = (line) => {
+      const out = []; let cur = ""; let q = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '"') { if (q && line[i + 1] === '"') { cur += '"'; i++; } else q = !q; }
+        else if (c === "," && !q) { out.push(cur); cur = ""; }
+        else cur += c;
+      }
+      out.push(cur);
+      return out.map((s) => s.trim());
+    };
+    const header = splitRow(lines[0]).map((h) => h.toLowerCase());
+    const fi = header.findIndex((h) => h.includes("first"));
+    const li = header.findIndex((h) => h.includes("last"));
+    const ei = header.findIndex((h) => h.includes("email") || h.includes("e-mail"));
+    const ni = header.findIndex((h) => h === "name" || h.includes("full"));
+    const rows = [];
+    for (let r = 1; r < lines.length; r++) {
+      const cols = splitRow(lines[r]);
+      const email = ei >= 0 ? (cols[ei] || "") : "";
+      let first = fi >= 0 ? (cols[fi] || "") : "";
+      let last = li >= 0 ? (cols[li] || "") : "";
+      if (!first && !last && ni >= 0) {
+        const parts = (cols[ni] || "").trim().split(/\s+/);
+        first = parts.shift() || ""; last = parts.join(" ");
+      }
+      if ((email || "").includes("@")) rows.push({ first_name: first, last_name: last, email });
+    }
+    return rows;
+  };
+
+  const runImport = async () => {
+    if (!importFile) { toast.error("Choose a CSV file first"); return; }
+    setImporting(true); setImportResult(null);
+    try {
+      const text = await importFile.text();
+      const rows = parseCsv(text);
+      if (!rows.length) { toast.error("No rows with a valid email were found in that CSV."); return; }
+      const { data } = await api.post("/members/bulk-import", { members: rows, send_invites: sendInvites });
+      setImportResult(data);
+      toast.success(`Imported ${data.created_count} member(s); ${data.skipped_existing_count} already existed.`);
+      load();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Import failed");
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -171,6 +227,47 @@ export default function MembersAdmin() {
             </button>
           </div>
         </form>
+      </SectionCard>
+
+      <SectionCard title="Bulk Import Members (CSV)" testId="bulk-import-section">
+        <p className="text-base text-slate-700 leading-relaxed mb-4">
+          Upload a CSV with columns <span className="font-semibold">First Name</span>, <span className="font-semibold">Last Name</span>, and <span className="font-semibold">Email</span>.
+          Everyone is added as a <span className="font-semibold">Member</span>. Emails that already exist are skipped automatically, so it is safe to re-run.
+          Members can sign in anytime with a magic link from the login page — or tick the box below to email everyone a sign-in link right now.
+        </p>
+        <input
+          type="file"
+          accept=".csv,text/csv"
+          data-testid="import-csv-file"
+          onChange={(e) => { setImportFile(e.target.files?.[0] || null); setImportResult(null); }}
+          className="block w-full text-base text-slate-700 border-2 border-slate-300 rounded-lg p-3 bg-white file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-blue-900 file:text-white file:font-semibold"
+        />
+        <label className="flex items-center gap-3 mt-4 text-base text-slate-800">
+          <input type="checkbox" data-testid="import-send-invites" className="w-5 h-5" checked={sendInvites} onChange={(e) => setSendInvites(e.target.checked)} />
+          Email each new member a sign-in link now
+        </label>
+        <button
+          data-testid="import-run-btn"
+          onClick={runImport}
+          disabled={importing || !importFile}
+          className="mt-5 w-full sm:w-auto min-h-[56px] px-6 text-lg font-bold rounded-lg bg-blue-900 text-white hover:bg-blue-800 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          <Upload className="w-5 h-5" />
+          {importing ? "Importing…" : "Import Members"}
+        </button>
+        {importResult && (
+          <div data-testid="import-result" className="mt-4 text-base border-2 border-slate-200 rounded-lg p-4 space-y-1">
+            <div className="text-green-700 font-semibold">
+              Added {importResult.created_count} new member(s){importResult.invites_sent ? `, ${importResult.invites_sent} invite email(s) sent` : ""}.
+            </div>
+            {importResult.skipped_existing_count > 0 && (
+              <div className="text-slate-600">Skipped {importResult.skipped_existing_count} email(s) already in the portal.</div>
+            )}
+            {importResult.invalid_count > 0 && (
+              <div className="text-red-600">{importResult.invalid_count} row(s) had a blank/invalid email and were ignored.</div>
+            )}
+          </div>
+        )}
       </SectionCard>
 
       <SectionCard title="Roles & Permissions" testId="roles-permissions-section">

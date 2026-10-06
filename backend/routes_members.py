@@ -2,6 +2,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel
 from core import (
     MAGIC_LINK_TTL_MIN,
     MemberCreate,
@@ -43,6 +44,60 @@ async def create_member(body: MemberCreate, background_tasks: BackgroundTasks, u
     })
     background_tasks.add_task(send_magic_link_email, email, member["first_name"], raw, True)
     return public_member(member)
+
+
+class MemberImportRow(BaseModel):
+    first_name: str = ""
+    last_name: str = ""
+    email: str = ""
+    role: str = "member"
+
+
+class MemberImportIn(BaseModel):
+    members: list[MemberImportRow] = []
+    send_invites: bool = False
+
+
+@api_router.post("/members/bulk-import")
+async def bulk_import_members(body: MemberImportIn, background_tasks: BackgroundTasks, user: dict = Depends(require_admin)):
+    created: list[str] = []
+    skipped_existing: list[str] = []
+    invalid: list[str] = []
+    seen: set[str] = set()
+    now = datetime.now(timezone.utc).isoformat()
+    for row in body.members:
+        email = (row.email or "").lower().strip()
+        if "@" not in email or "." not in email.split("@")[-1]:
+            invalid.append(row.email or "(blank)")
+            continue
+        if email in seen:
+            skipped_existing.append(email)
+            continue
+        seen.add(email)
+        if await db.members.find_one({"email": email}):
+            skipped_existing.append(email)
+            continue
+        role = row.role if row.role in ROLES else "member"
+        member = {
+            "id": str(uuid.uuid4()), "email": email,
+            "first_name": (row.first_name or "").strip(), "last_name": (row.last_name or "").strip(),
+            "role": role, "is_active": True, "token_version": 0,
+            "created_at": now, "updated_at": now,
+        }
+        await db.members.insert_one(member)
+        created.append(email)
+        if body.send_invites:
+            raw = secrets.token_urlsafe(32)
+            await db.magic_link_tokens.insert_one({
+                "token_hash": _hash_token(raw), "user_id": member["id"], "email": email,
+                "expires_at": datetime.now(timezone.utc) + timedelta(minutes=MAGIC_LINK_TTL_MIN), "used": False,
+            })
+            background_tasks.add_task(send_magic_link_email, email, member["first_name"], raw, True)
+    return {
+        "created_count": len(created), "skipped_existing_count": len(skipped_existing),
+        "invalid_count": len(invalid), "invites_sent": len(created) if body.send_invites else 0,
+        "created": created, "skipped_existing": skipped_existing, "invalid": invalid,
+    }
 
 
 @api_router.patch("/members/{member_id}")
