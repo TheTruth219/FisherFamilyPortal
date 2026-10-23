@@ -228,5 +228,7 @@ See /app/memory/test_credentials.md (admin thetruth219@gmail.com / FisherAdmin#2
 - Follow-up: process_meeting_followups() (hourly cron) emails the distribution list "Recap: <name>" with the recording link the day after the meeting (from reminder hour, meeting tz), ONLY once recordingUrl is set; retries up to 7 days; once per meeting (db.recap_followups_sent). Only applies to meetings archived by this flow (endedAt).
 - Frontend: past meeting cards show a "Watch recording" button (testid past-watch-recording-{i}).
 - Verified: archive logic + UI (desktop/mobile), follow-up sent once only with recording (email sending stubbed in test), cron auth 401.
+- Recap email copy (user-approved): no year in date; "Minutes and documents will be posted on the Meetings page ... when they are ready."
+- Hourly sweep (routes_teams.sweep_missing_recordings, run from meeting-reminders cron via routes_cron._meeting_wrapup): archive → fetch missing recording links for past meetings ended ≤7 days ago → recap follow-ups. Catches recordings even if the Graph webhook never fired. Deployed 2026-10-23.
 - Backlog: UX audit for meeting creation (deferred), Documents search/sort, help-request admin emails, text-size toggle.
 

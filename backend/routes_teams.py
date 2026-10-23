@@ -7,7 +7,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from core import CONTENT_ID, WEBHOOK_CRON_SECRET, api_router, db, require_admin
+from core import CONTENT_ID, WEBHOOK_CRON_SECRET, api_router, db, logger, require_admin
 import graph
 
 TEAM_NAME = os.environ.get("GRAPH_TEAM_NAME", "Fisher Family Organization")
@@ -378,6 +378,34 @@ async def _apply_recording_to_meeting(join_web_url: str, subject: str, rec: dict
     await db.settings.update_one(
         {"_id": CONTENT_ID}, {"$set": {"content": content, "updated_at": datetime.now(timezone.utc).isoformat()}})
     return True
+
+
+async def sweep_missing_recordings() -> int:
+    """Fill recordingUrl for meetings that ended in the last 7 days but have no link yet."""
+    if not graph.graph_configured():
+        return 0
+    doc = await db.settings.find_one({"_id": CONTENT_ID}) or {}
+    now = datetime.now(timezone.utc)
+    found = 0
+    for mtg in ((doc.get("content") or {}).get("meetings") or {}).get("past") or []:
+        join = (mtg.get("teamsLink") or "").strip()
+        if not join or mtg.get("recordingUrl") or not mtg.get("endedAt"):
+            continue
+        try:
+            if (now - datetime.fromisoformat(mtg["endedAt"])).days > 7:
+                continue
+            om = await graph.resolve_online_meeting(join)
+            recs = await graph.list_recordings(om["id"])
+        except (graph.GraphError, ValueError, KeyError) as ex:
+            logger.info(f"Recording sweep {mtg.get('id')}: {str(ex)[:200]}")
+            continue
+        if recs:
+            rec = max(recs, key=lambda x: x.get("createdDateTime", ""))
+            if await _apply_recording_to_meeting(join, mtg.get("name") or "", rec):
+                found += 1
+    logger.info(f"Recording sweep: {found} link(s) added")
+    return found
+
 
 
 async def _process_recording_notification(n: dict):

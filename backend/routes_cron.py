@@ -6,8 +6,17 @@ from core import (
     api_router,
     db,
     process_meeting_followups,
+    archive_finished_meetings,
     process_meeting_reminders,
 )
+from routes_teams import sweep_missing_recordings
+
+
+async def _meeting_wrapup():
+    await archive_finished_meetings()
+    await sweep_missing_recordings()
+    await process_meeting_followups()
+
 
 @api_router.post("/cron/meeting-reminders")
 async def cron_meeting_reminders(request: Request, background_tasks: BackgroundTasks):
@@ -23,5 +32,5 @@ async def cron_meeting_reminders(request: Request, background_tasks: BackgroundT
             return {"ok": True, "duplicate": True}
         await db.cron_runs.insert_one({"_id": run_id, "created_at": datetime.now(timezone.utc)})
     background_tasks.add_task(process_meeting_reminders)
-    background_tasks.add_task(process_meeting_followups)
+    background_tasks.add_task(_meeting_wrapup)
     return {"ok": True}
