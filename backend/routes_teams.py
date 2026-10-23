@@ -206,21 +206,39 @@ async def update_teams_meeting(event_id: str, body: TeamsMeetingIn, user: dict =
             "attendeeCount": len(attendees)}
 
 
-@api_router.post("/teams/meetings/{event_id}/recording")
-async def fetch_meeting_recording(event_id: str, user: dict = Depends(require_admin)):
+@api_router.post("/teams/past/{meeting_id}/recording")
+async def fetch_past_meeting_recording(meeting_id: str, user: dict = Depends(require_admin)):
     if not graph.graph_configured():
         raise HTTPException(status_code=400, detail="Microsoft Teams integration is not configured.")
-    try:
-        ev = await graph.graph_request(
-            "GET", graph.org_path(f"/events/{quote(event_id, safe='')}"),
-            params={"$select": "id,subject,onlineMeeting,start"})
-    except graph.GraphError as ex:
-        if ex.status in (404, 410):
-            raise HTTPException(status_code=404, detail="This Teams meeting no longer exists.")
-        raise HTTPException(status_code=400, detail=f"Microsoft Graph error reading meeting: {ex.text[:300]}")
-    join = ((ev or {}).get("onlineMeeting") or {}).get("joinUrl")
+    doc = await db.settings.find_one({"_id": CONTENT_ID}) or {}
+    past = ((doc.get("content") or {}).get("meetings") or {}).get("past") or []
+    mtg = next((m for m in past if m.get("id") == meeting_id), None)
+    if mtg is None:
+        raise HTTPException(status_code=404, detail="Past meeting not found.")
+    join = (mtg.get("teamsLink") or "").strip()
+    subject = mtg.get("name") or ""
+    if not join and mtg.get("graphEventId"):
+        try:
+            ev = await graph.graph_request(
+                "GET", graph.org_path(f"/events/{quote(mtg['graphEventId'], safe='')}"),
+                params={"$select": "id,subject,onlineMeeting"})
+            join = ((ev or {}).get("onlineMeeting") or {}).get("joinUrl") or ""
+            subject = ev.get("subject") or subject
+        except graph.GraphError:
+            join = ""
     if not join:
-        raise HTTPException(status_code=400, detail="This meeting has no Teams online meeting attached.")
+        raise HTTPException(status_code=400, detail="This meeting has no Teams meeting link, so there's no recording to fetch. Paste the recording link instead.")
+    data = await _recording_link_for_join(join, subject)
+    await db.settings.update_one(
+        {"_id": CONTENT_ID},
+        {"$set": {"content.meetings.past.$[m].recordingUrl": data["url"],
+                  "content.meetings.past.$[m].recordingScope": data["scope"],
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        array_filters=[{"m.id": meeting_id}])
+    return data
+
+
+async def _recording_link_for_join(join: str, subject: str) -> dict:
     try:
         om = await graph.resolve_online_meeting(join)
         recs = await graph.list_recordings(om["id"])
@@ -237,7 +255,7 @@ async def fetch_meeting_recording(event_id: str, user: dict = Depends(require_ad
             "of the meeting ending — try again shortly."))
     rec = max(recs, key=lambda x: x.get("createdDateTime", ""))
     try:
-        url, scope = await _share_link_for_recording(rec, ev.get("subject") or "")
+        url, scope = await _share_link_for_recording(rec, subject)
     except graph.GraphError as ex:
         if ex.status == 403:
             raise HTTPException(status_code=403, detail=(

@@ -230,5 +230,7 @@ See /app/memory/test_credentials.md (admin thetruth219@gmail.com / FisherAdmin#2
 - Verified: archive logic + UI (desktop/mobile), follow-up sent once only with recording (email sending stubbed in test), cron auth 401.
 - Recap email copy (user-approved): no year in date; "Minutes and documents will be posted on the Meetings page ... when they are ready."
 - Hourly sweep (routes_teams.sweep_missing_recordings, run from meeting-reminders cron via routes_cron._meeting_wrapup): archive → fetch missing recording links for past meetings ended ≤7 days ago → recap follow-ups. Catches recordings even if the Graph webhook never fired. Deployed 2026-10-23.
+- Fetch-recording button moved from UPCOMING (TeamsScheduler) to PAST cards (PastRecording, admin edit mode, testid past-fetch-recording-{i}). New endpoint POST /api/teams/past/{meeting_id}/recording (uses teamsLink, falls back to graphEventId) saves the link directly on the past meeting. Old /teams/meetings/{event_id}/recording removed.
+- "Dec 31, 1969" on the opened recording = Microsoft Stream's anonymous-viewer page showing epoch for missing metadata. Verified the linked OneDrive file is correct (Fisher Farm Business-20261021, recorded 2026-10-21 23:09–23:54Z). Not a portal bug.
 - Backlog: UX audit for meeting creation (deferred), Documents search/sort, help-request admin emails, text-size toggle.
 
