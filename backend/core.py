@@ -613,6 +613,146 @@ async def process_meeting_reminders():
     logger.info(f"Meeting reminders: {sent} email(s) sent across {len(members)} active member(s)")
 
 
+# ---------- Auto-archive finished meetings + next-day recap follow-up ----------
+def meeting_end_utc(mtg: dict) -> Optional[datetime]:
+    """End = date+endTime; no end -> start+1h; no start -> end of that day (meeting tz)."""
+    from zoneinfo import ZoneInfo
+    date_s = (mtg.get("meetingDate") or "").strip()
+    if not date_s:
+        return None
+    try:
+        tz = ZoneInfo(mtg.get("timezone") or "America/Chicago")
+    except Exception:
+        tz = ZoneInfo("America/Chicago")
+    try:
+        d = datetime.strptime(date_s, "%Y-%m-%d").date()
+        start_s = (mtg.get("startTime") or "").strip()
+        end_s = (mtg.get("endTime") or "").strip()
+        if not start_s:
+            if end_s:
+                eh, em = (int(x) for x in end_s.split(":")[:2])
+                return datetime(d.year, d.month, d.day, eh, em, tzinfo=tz).astimezone(timezone.utc)
+            return (datetime(d.year, d.month, d.day, tzinfo=tz) + timedelta(days=1)).astimezone(timezone.utc)
+        sh, sm = (int(x) for x in start_s.split(":")[:2])
+        start = datetime(d.year, d.month, d.day, sh, sm, tzinfo=tz)
+        end = None
+        if end_s:
+            eh, em = (int(x) for x in end_s.split(":")[:2])
+            end = datetime(d.year, d.month, d.day, eh, em, tzinfo=tz)
+        if end is None or end <= start:
+            end = start + timedelta(hours=1)
+        return end.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _past_date_label(mtg: dict) -> str:
+    try:
+        d = datetime.strptime((mtg.get("meetingDate") or "").strip(), "%Y-%m-%d")
+        return d.strftime("%B %-d, %Y")
+    except Exception:
+        return mtg.get("date") or ""
+
+
+async def archive_finished_meetings() -> int:
+    """Move upcoming meetings whose end time has passed into the past list (newest first)."""
+    doc = await db.settings.find_one({"_id": CONTENT_ID})
+    if not doc:
+        return 0
+    content = doc.get("content") or {}
+    meetings = content.get("meetings") or {}
+    now = datetime.now(timezone.utc)
+    keep, moved = [], []
+    for mtg in meetings.get("upcoming") or []:
+        end = meeting_end_utc(mtg)
+        if end and end <= now:
+            moved.append({"decisions": "", "actionItems": "", "minutes": "", "documents": "",
+                          **mtg, "date": _past_date_label(mtg), "endedAt": end.isoformat()})
+        else:
+            keep.append(mtg)
+    if not moved:
+        return 0
+    moved.sort(key=lambda m: m["endedAt"], reverse=True)
+    past_ids = {m.get("id") for m in meetings.get("past") or []}
+    new_past = [m for m in moved if m.get("id") not in past_ids] + list(meetings.get("past") or [])
+    await db.settings.update_one(
+        {"_id": CONTENT_ID, "content.meetings.upcoming": meetings.get("upcoming")},
+        {"$set": {"content.meetings.upcoming": keep, "content.meetings.past": new_past,
+                  "updated_at": now.isoformat()}})
+    logger.info(f"Archived {len(moved)} finished meeting(s) to past")
+    return len(moved)
+
+
+async def send_meeting_recap_email(to_email: str, mtg: dict) -> bool:
+    base = os.environ.get("FRONTEND_URL", "").rstrip("/")
+    if not base.startswith("https://") or "@" not in (to_email or ""):
+        logger.error("Recap follow-up skipped: bad config (FRONTEND_URL / recipient)")
+        return False
+    name = escape((mtg.get("name") or "Family Meeting").strip())
+    rec = (mtg.get("recordingUrl") or "").strip()
+    note = (' You may need to sign in with your organization account to watch it.'
+            if mtg.get("recordingScope") == "organization" else "")
+    date_label = escape(mtg.get("date") or _past_date_label(mtg))
+    html = (
+        f'<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;color:#0f172a">'
+        f'<p style="font-size:16px">Hello Fisher family,</p>'
+        f'<p style="font-size:16px">Thank you to everyone who joined <strong>{name}</strong>'
+        f'{" on " + date_label if date_label else ""}. The recording recap is now available.{note}</p>'
+        f'<p style="margin:24px 0"><a href="{escape(rec)}" '
+        f'style="background:#1e3a8a;color:#ffffff;padding:14px 28px;border-radius:8px;'
+        f'text-decoration:none;font-size:16px;font-weight:bold">Watch the recording</a></p>'
+        f'<p style="font-size:16px">Minutes, decisions and documents are on the '
+        f'<a href="{escape(base + "/meetings")}">Meetings page</a> of the family portal.</p>'
+        f'<p style="font-size:12px;color:#94a3b8">Sent by {escape(EMAIL_FROM_NAME)} to the family distribution list.</p>'
+        f'</td></tr></table>'
+    )
+    return await _send_email(to_email, f"Recap: {name}", html)
+
+
+async def process_meeting_followups() -> int:
+    """Day after a meeting (from reminder hour, meeting tz), email the list the recap link — only once
+    the recording link exists. Gives up after 7 days. Idempotent per meeting."""
+    await archive_finished_meetings()
+    doc = await db.settings.find_one({"_id": CONTENT_ID})
+    if not doc:
+        return 0
+    content = doc.get("content") or {}
+    notif = content.get("notifications") or {}
+    list_email = (notif.get("listEmail") or "").strip()
+    if not notif.get("enabled", True) or not list_email:
+        return 0
+    from zoneinfo import ZoneInfo
+    try:
+        reminder_hour = min(max(int(notif.get("reminderHour", 9)), 0), 23)
+    except (TypeError, ValueError):
+        reminder_hour = 9
+    sent = 0
+    for mtg in (content.get("meetings") or {}).get("past") or []:
+        if not mtg.get("endedAt") or not (mtg.get("recordingUrl") or "").strip() or not mtg.get("id"):
+            continue
+        try:
+            tz = ZoneInfo(mtg.get("timezone") or "America/Chicago")
+            end_local = datetime.fromisoformat(mtg["endedAt"]).astimezone(tz)
+        except Exception:
+            continue
+        now_local = datetime.now(tz)
+        days = (now_local.date() - end_local.date()).days
+        if days < 1 or days > 7 or (days == 1 and now_local.hour < reminder_hour):
+            continue
+        res = await db.recap_followups_sent.update_one(
+            {"_id": mtg["id"]}, {"$setOnInsert": {"at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+        if res.matched_count:
+            continue
+        ok = await send_meeting_recap_email(list_email, mtg)
+        if not ok:
+            await db.recap_followups_sent.delete_one({"_id": mtg["id"]})
+        else:
+            sent += 1
+        logger.info(f"Recap follow-up {mtg['id']} ok={ok}")
+    return sent
+
+
+
 # ---------- MS Teams meeting invites (.ics) ----------
 class MeetingInvite(BaseModel):
     name: str = Field(..., max_length=200)

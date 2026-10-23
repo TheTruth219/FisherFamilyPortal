@@ -1,6 +1,6 @@
 crons:
   - name: meeting-reminders
-    description: "Per-member timezone fan-out: emails each active family member their own reminder the day before an upcoming meeting, at their local reminder hour. Runs hourly."
+    description: "Hourly: day-before meeting reminders, moves finished meetings to Past, and emails next-day recording recaps."
     cron: "0 * * * *"
     timezone: "UTC"
     endpoint: "{{BASE_URL}}/api/cron/meeting-reminders"

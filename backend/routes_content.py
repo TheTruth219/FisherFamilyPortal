@@ -5,6 +5,7 @@ from core import (
     ContentUpdate,
     MeetingInvite,
     all_notifiable_ids,
+    archive_finished_meetings,
     api_router,
     collect_notifiable,
     db,
@@ -18,6 +19,7 @@ from core import (
 
 @api_router.get("/content")
 async def get_content(user: dict = Depends(get_current_user)):
+    await archive_finished_meetings()
     doc = await db.settings.find_one({"_id": CONTENT_ID})
     if not doc:
         raise HTTPException(status_code=404, detail="Content not found")

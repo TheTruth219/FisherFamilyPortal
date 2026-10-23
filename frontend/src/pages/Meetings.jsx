@@ -644,6 +644,12 @@ export default function Meetings() {
                 </div>
                 <DeleteItemButton testId={`delete-past-${i}`} onClick={() => removeItem("meetings.past", i)} />
               </div>
+              {pm.recordingUrl && (
+                <a href={pm.recordingUrl} target="_blank" rel="noreferrer" data-testid={`past-watch-recording-${i}`}
+                  className="mb-4 min-h-[48px] px-5 text-base font-bold rounded-lg inline-flex items-center gap-2 bg-indigo-700 text-white hover:bg-indigo-800 transition-colors">
+                  <PlayCircle className="w-5 h-5" /> Watch recording
+                </a>
+              )}
               <div className="grid sm:grid-cols-2 gap-4">
                 <div><div className="text-sm font-semibold uppercase tracking-wide text-slate-500 mb-1">Decisions Made</div><EArea path={`meetings.past.${i}.decisions`} rows={2} /></div>
                 <div><div className="text-sm font-semibold uppercase tracking-wide text-slate-500 mb-1">Action Items</div><EArea path={`meetings.past.${i}.actionItems`} rows={2} /></div>

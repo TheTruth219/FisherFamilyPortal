@@ -5,6 +5,7 @@ from core import (
     WEBHOOK_CRON_SECRET,
     api_router,
     db,
+    process_meeting_followups,
     process_meeting_reminders,
 )
 
@@ -22,4 +23,5 @@ async def cron_meeting_reminders(request: Request, background_tasks: BackgroundT
             return {"ok": True, "duplicate": True}
         await db.cron_runs.insert_one({"_id": run_id, "created_at": datetime.now(timezone.utc)})
     background_tasks.add_task(process_meeting_reminders)
+    background_tasks.add_task(process_meeting_followups)
     return {"ok": True}

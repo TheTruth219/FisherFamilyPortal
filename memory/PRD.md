@@ -221,3 +221,12 @@ See /app/memory/test_credentials.md (admin thetruth219@gmail.com / FisherAdmin#2
 - VERIFIED: backend 64 created → re-run 64 skipped → invalid rejected. Frontend (testing agent, 100%): login → upload → Run1 created 2, Run2 skipped 2, member count updated, no emails. Members can then sign in via magic link from the login page (request-link works for any active member) even if invites weren't emailed.
 - PRODUCTION ACTION: the ~64 real members were imported into PREVIEW only (separate DB). To add them to PRODUCTION, after deploy the admin uploads the same CSV via Members → Bulk Import on the LIVE site (optionally ticking "email sign-in link now").
 
+
+### Auto-archive finished meetings + next-day recap email (2026-10-23) — DONE & VERIFIED
+- Bug: meetings stayed under "Upcoming" after they ended (upcoming/past are separate stored lists; nothing moved them).
+- Fix (core.py): meeting_end_utc() = date+endTime in meeting tz; no end → start+1h; no start → end of day. archive_finished_meetings() moves ended meetings to the top of past (keeps all fields incl. recordingUrl, adds date label + endedAt). Runs on every GET /api/content and in the hourly meeting-reminders cron.
+- Follow-up: process_meeting_followups() (hourly cron) emails the distribution list "Recap: <name>" with the recording link the day after the meeting (from reminder hour, meeting tz), ONLY once recordingUrl is set; retries up to 7 days; once per meeting (db.recap_followups_sent). Only applies to meetings archived by this flow (endedAt).
+- Frontend: past meeting cards show a "Watch recording" button (testid past-watch-recording-{i}).
+- Verified: archive logic + UI (desktop/mobile), follow-up sent once only with recording (email sending stubbed in test), cron auth 401.
+- Backlog: UX audit for meeting creation (deferred), Documents search/sort, help-request admin emails, text-size toggle.
+
