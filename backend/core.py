@@ -692,7 +692,10 @@ async def send_meeting_recap_email(to_email: str, mtg: dict) -> bool:
     rec = (mtg.get("recordingUrl") or "").strip()
     note = (' You may need to sign in with your organization account to watch it.'
             if mtg.get("recordingScope") == "organization" else "")
-    date_label = escape(mtg.get("date") or _past_date_label(mtg))
+    try:
+        date_label = datetime.strptime((mtg.get("meetingDate") or "").strip(), "%Y-%m-%d").strftime("%B %-d")
+    except ValueError:
+        date_label = ""
     html = (
         f'<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;color:#0f172a">'
         f'<p style="font-size:16px">Hello Fisher family,</p>'
@@ -701,8 +704,8 @@ async def send_meeting_recap_email(to_email: str, mtg: dict) -> bool:
         f'<p style="margin:24px 0"><a href="{escape(rec)}" '
         f'style="background:#1e3a8a;color:#ffffff;padding:14px 28px;border-radius:8px;'
         f'text-decoration:none;font-size:16px;font-weight:bold">Watch the recording</a></p>'
-        f'<p style="font-size:16px">Minutes, decisions and documents are on the '
-        f'<a href="{escape(base + "/meetings")}">Meetings page</a> of the family portal.</p>'
+        f'<p style="font-size:16px">Minutes and documents will be posted on the '
+        f'<a href="{escape(base + "/meetings")}">Meetings page</a> of the family portal when they are ready.</p>'
         f'<p style="font-size:12px;color:#94a3b8">Sent by {escape(EMAIL_FROM_NAME)} to the family distribution list.</p>'
         f'</td></tr></table>'
     )
