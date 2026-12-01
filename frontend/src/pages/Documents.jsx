@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { FileText, Info, Lock, Search } from "lucide-react";
 import Layout, { SectionCard } from "@/components/Layout";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import VideoLibrary from "@/components/VideoLibrary";
 import { useContent, newId } from "@/context/ContentContext";
 import { useAuth } from "@/context/AuthContext";
 import { EText, EArea, LinkButton, AddItemButton, DeleteItemButton } from "@/components/Editable";
@@ -22,6 +24,25 @@ function accessBadge(level) {
 }
 
 export default function Documents() {
+  return (
+    <Layout title="Documents" subtitle="Shared documents and videos for family members." testId="documents-page">
+      <Tabs defaultValue="documents">
+        <TabsList className="mb-5 h-auto" aria-label="Family library">
+          <TabsTrigger className="min-h-[44px]" value="documents">Documents</TabsTrigger>
+          <TabsTrigger className="min-h-[44px]" value="videos">Videos</TabsTrigger>
+        </TabsList>
+        <TabsContent value="documents" forceMount className="data-[state=inactive]:hidden">
+          <DocumentLibrary />
+        </TabsContent>
+        <TabsContent value="videos">
+          <VideoLibrary />
+        </TabsContent>
+      </Tabs>
+    </Layout>
+  );
+}
+
+function DocumentLibrary() {
   const { content, editMode, update, addItem, removeItem } = useContent();
   const { auth } = useAuth();
   const [filter, setFilter] = useState("All");
@@ -32,7 +53,7 @@ export default function Documents() {
   const visibleCount = docs.filter(matches).length;
 
   return (
-    <Layout title="Documents" subtitle="Shared document library for authorized family members." testId="documents-page">
+    <>
       <div className="bg-slate-100 border border-slate-200 rounded-xl p-5 mb-6 flex items-start gap-3" data-testid="documents-notice">
         <Info className="w-6 h-6 text-blue-900 flex-shrink-0 mt-0.5" />
         <p className="text-base text-slate-700 leading-relaxed">
@@ -131,6 +152,6 @@ export default function Documents() {
           />
         </div>
       </SectionCard>
-    </Layout>
+    </>
   );
 }
